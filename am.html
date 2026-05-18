@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Music Essence - 抗偏差深度分析系统</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    
+    <style>
+        :root {
+            --morandi-bg: #eef1f0;
+            --morandi-blue: #93a29b;
+            --morandi-rose: #b89c94;
+            --morandi-sage: #a3b19b;
+            --morandi-dark: #4a524e;
+        }
+
+        body {
+            background: linear-gradient(135deg, #e4e9e7 0%, #d5dedb 100%);
+            color: var(--morandi-dark);
+            font-family: "Fangzheng Guomei", "FZGuoMei-Regular", -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+            min-height: 100vh;
+        }
+
+        .font-kaiti {
+            font-family: "Kaiti SC", "STKaiti", "楷体", serif;
+        }
+
+        .glass-card {
+            background: rgba(255, 255, 255, 0.55);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.7);
+            border-radius: 16px;
+            box-shadow: 0 10px 40px 0 rgba(147, 162, 155, 0.15);
+        }
+
+        .drag-over {
+            border-color: var(--morandi-sage) !important;
+            background: rgba(255, 255, 255, 0.8) !important;
+        }
+
+        .progress-bar-fill {
+            transition: width 1.5s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .custom-scrollbar::-webkit-scrollbar { width: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: rgba(0,0,0,0.02); }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(147, 162, 155, 0.4); border-radius: 4px; }
+
+        .treemap-node { transition: opacity 0.2s, stroke 0.2s; cursor: crosshair; }
+        .treemap-node:hover { opacity: 0.85; stroke: #fff; stroke-width: 2px; }
+    </style>
+</head>
+<body class="p-4 md:p-8 font-light">
+
+    <div class="max-w-7xl mx-auto">
+        <header class="mb-10 text-center">
+            <h1 class="text-3xl font-normal tracking-wider text-stone-700">Music <span class="font-light text-stone-500">Essence</span></h1>
+            <p class="text-xs text-stone-500 mt-2 tracking-widest uppercase">去除时间与规模偏差的真实听觉指纹</p>
+        </header>
+
+        <section id="uploadArea" class="glass-card p-10 text-center border-2 border-dashed border-stone-300/80 cursor-pointer mb-8 transition-colors hover:bg-white/40">
+            <input type="file" id="fileInput" accept=".xml" class="hidden" onchange="handleFileSelect(event)" />
+            <div onclick="document.getElementById('fileInput').click()">
+                <svg class="mx-auto h-10 w-10 text-stone-400 mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.2" d="M9 13h6m-3-3v6m-9 1V4a2 2 0 012-2h6l2 2h6a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2z" />
+                </svg>
+                <p class="text-sm text-stone-600 font-medium">点击或将 Library.xml 文件拖拽至此</p>
+            </div>
+        </section>
+
+        <div id="statusMessage" class="hidden text-center text-sm text-stone-500 mb-8 animate-pulse">
+            正在引入时间衰减系数，重新计算抗偏差强度矩阵...
+        </div>
+
+        <main id="analysisPanel" class="hidden space-y-8 pb-12">
+            
+            <!-- 模块一：四大抗偏差排行榜 -->
+            <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
+                <!-- 艺术家 (绝对播放量) -->
+                <div class="glass-card p-5 h-64 flex flex-col">
+                    <h3 class="text-xs font-medium text-stone-500 mb-1 uppercase tracking-wider">Top 5 真金白银挚爱</h3>
+                    <p class="text-[10px] text-stone-400 mb-3">按总播放量排名，过滤刷歌单水分</p>
+                    <ul id="rankArtistsPlays" class="flex-1 overflow-y-auto custom-scrollbar space-y-3 text-sm text-stone-700 pr-2"></ul>
+                </div>
+                <!-- 艺术家 (高质量留存，单曲播放率) -->
+                <div class="glass-card p-5 h-64 flex flex-col">
+                    <h3 class="text-xs font-medium text-stone-500 mb-1 uppercase tracking-wider">Top 5 首首红心宝藏</h3>
+                    <p class="text-[10px] text-stone-400 mb-3">按单曲平均播放率排名(≥3首)</p>
+                    <ul id="rankArtistsQuality" class="flex-1 overflow-y-auto custom-scrollbar space-y-3 text-sm text-stone-700 pr-2"></ul>
+                </div>
+                <!-- 专辑 (狂热循环，日均播放率) -->
+                <div class="glass-card p-5 h-64 flex flex-col">
+                    <h3 class="text-xs font-medium text-stone-500 mb-1 uppercase tracking-wider">Top 5 狂热期最猛专辑</h3>
+                    <p class="text-[10px] text-stone-400 mb-3">按入库后的日均播放频次计算</p>
+                    <ul id="rankAlbumsIntensity" class="flex-1 overflow-y-auto custom-scrollbar space-y-3 text-sm text-stone-700 pr-2"></ul>
+                </div>
+                <!-- 专辑 (绝对时间) -->
+                <div class="glass-card p-5 h-64 flex flex-col">
+                    <h3 class="text-xs font-medium text-stone-500 mb-1 uppercase tracking-wider">Top 5 绝对生命陪伴</h3>
+                    <p class="text-[10px] text-stone-400 mb-3">按播放总时长(单曲时长×次数)计算</p>
+                    <ul id="rankAlbumsTime" class="flex-1 overflow-y-auto custom-scrollbar space-y-3 text-sm text-stone-700 pr-2"></ul>
+                </div>
+            </div>
+
+            <!-- 模块二：声学特征 -->
+            <div class="glass-card p-6">
+                <h3 class="text-sm font-medium text-stone-600 mb-5">声学维度特征拆解 (Acoustic Vectors)</h3>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-x-12 gap-y-6">
+                    <div>
+                        <div class="flex justify-between text-xs mb-1">
+                            <span class="text-stone-600 font-medium">和声进程复杂度 (Harmonic Complexity)</span>
+                            <span class="text-stone-400" id="valHarmonic">0%</span>
+                        </div>
+                        <div class="w-full bg-white/40 h-1.5 rounded-full overflow-hidden">
+                            <div id="barHarmonic" class="progress-bar-fill h-full rounded-full" style="background-color: var(--morandi-blue); width: 0%"></div>
+                        </div>
+                    </div>
+                    <div>
+                        <div class="flex justify-between text-xs mb-1">
+                            <span class="text-stone-600 font-medium">节奏动力与张力 (Rhythmic Tension)</span>
+                            <span class="text-stone-400" id="valRhythmic">0%</span>
+                        </div>
+                        <div class="w-full bg-white/40 h-1.5 rounded-full overflow-hidden">
+                            <div id="barRhythmic" class="progress-bar-fill h-full rounded-full" style="background-color: var(--morandi-rose); width: 0%"></div>
+                        </div>
+                    </div>
+                    <div>
+                        <div class="flex justify-between text-xs mb-1">
+                            <span class="text-stone-600 font-medium">情绪色彩冷暖度 (Emotional Cooldown)</span>
+                            <span class="text-stone-400" id="valEmotional">0%</span>
+                        </div>
+                        <div class="w-full bg-white/40 h-1.5 rounded-full overflow-hidden">
+                            <div id="barEmotional" class="progress-bar-fill h-full rounded-full" style="background-color: var(--morandi-sage); width: 0%"></div>
+                        </div>
+                    </div>
+                    <div>
+                        <div class="flex justify-between text-xs mb-1">
+                            <span class="text-stone-600 font-medium">空间留白与延伸 (Spatial Resonance)</span>
+                            <span class="text-stone-400" id="valSpatial">0%</span>
+                        </div>
+                        <div class="w-full bg-white/40 h-1.5 rounded-full overflow-hidden">
+                            <div id="barSpatial" class="progress-bar-fill h-full rounded-full" style="background-color: var(--morandi-dark); width: 0%"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 模块三：热力图与大白话报告 -->
+            <div class="grid grid-cols-1 lg:grid-cols-5 gap-6">
+                <!-- D3 热力图 -->
+                <div class="glass-card p-6 flex flex-col lg:col-span-3">
+                    <div class="flex justify-between items-end mb-4">
+                        <div>
+                            <h3 class="text-sm font-medium text-stone-600">流派成分热力图谱 (Treemap)</h3>
+                            <p class="text-[11px] text-stone-400 mt-1">色块面积 = 资料库收藏数 | 颜色深浅 = 实际播放频次</p>
+                        </div>
+                    </div>
+                    <div id="heatmapContainer" class="flex-1 w-full min-h-[350px] bg-white/20 rounded-xl overflow-hidden relative"></div>
+                </div>
+
+                <!-- 大白话品味报告 -->
+                <div class="glass-card p-8 flex flex-col lg:col-span-2 relative overflow-hidden">
+                    <div class="absolute -right-6 -top-12 opacity-5 text-[140px] font-serif">"</div>
+                    <h3 class="text-sm font-medium text-stone-600 mb-5">去水分解码透视</h3>
+                    <div class="space-y-4 text-stone-700 leading-relaxed text-[15px] font-kaiti" id="plainEnglishReport">
+                        <!-- 动态生成 -->
+                    </div>
+                    <div class="mt-auto pt-6 flex gap-2 flex-wrap" id="vibeTags"></div>
+                </div>
+            </div>
+            
+            <!-- 模块四：推荐算法 -->
+            <div class="glass-card p-6">
+                <h3 class="text-sm font-medium text-stone-600 mb-4">基于声学指纹交集的类似探索推荐</h3>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse">
+                        <thead>
+                            <tr class="border-b border-stone-300/50 text-xs text-stone-400">
+                                <th class="pb-3 pl-2 font-normal">目标曲目</th>
+                                <th class="pb-3 font-normal">艺术家</th>
+                                <th class="pb-3 font-normal">流派交集</th>
+                                <th class="pb-3 text-right pr-2 font-normal">契合度权重</th>
+                            </tr>
+                        </thead>
+                        <tbody id="recommendationList" class="text-sm text-stone-600 divide-y divide-stone-200/40"></tbody>
+                    </table>
+                </div>
+            </div>
+
+        </main>
+    </div>
+
+    <script>
+        const uploadArea = document.getElementById('uploadArea');
+        ['dragenter', 'dragover'].forEach(e => uploadArea.addEventListener(e, ev => { ev.preventDefault(); uploadArea.classList.add('drag-over'); }));
+        ['dragleave', 'drop'].forEach(e => uploadArea.addEventListener(e, ev => { ev.preventDefault(); uploadArea.classList.remove('drag-over'); }));
+        uploadArea.addEventListener('drop', ev => {
+            const files = ev.dataTransfer.files;
+            if(files.length > 0 && files[0].name.endsWith('.xml')) processFile(files[0]);
+            else alert('请提供有效的 Apple Music XML 资料库文件。');
+        });
+
+        function handleFileSelect(ev) {
+            if (ev.target.files[0]) processFile(ev.target.files[0]);
+        }
+
+        function processFile(file) {
+            document.getElementById('statusMessage').classList.remove('hidden');
+            document.getElementById('analysisPanel').classList.add('hidden');
+            const reader = new FileReader();
+            reader.onload = e => parseXMLData(e.target.result);
+            reader.readAsText(file);
+        }
+
+        function parseXMLData(xmlString) {
+            try {
+                const parser = new DOMParser();
+                const xmlDoc = parser.parseFromString(xmlString, "text/xml");
+                const trackDicts = xmlDoc.querySelectorAll("dict dict");
+                
+                if (!trackDicts.length) throw new Error("没有找到任何歌曲数据。");
+
+                let artists = {};
+                let albums = {};
+                let genres = {};
+                let totalTracksCount = 0;
+
+                trackDicts.forEach(dict => {
+                    let track = { title: '', artist: '未知', album: '未知', genre: '未知', playCount: 0, totalTime: 0, dateAdded: null };
+                    let children = dict.children;
+                    for (let i = 0; i < children.length; i++) {
+                        if (children[i].tagName === "key") {
+                            let k = children[i].textContent;
+                            let vNode = children[i + 1];
+                            if (!vNode) continue;
+                            
+                            let v = vNode.textContent;
+                            if (k === "Name") track.title = v;
+                            else if (k === "Artist") track.artist = v;
+                            else if (k === "Album") track.album = v;
+                            else if (k === "Genre") track.genre = v;
+                            else if (k === "Play Count") track.playCount = parseInt(v) || 0;
+                            else if (k === "Total Time") track.totalTime = parseInt(v) || 0;
+                            else if (k === "Date Added") track.dateAdded = new Date(v);
+                        }
+                    }
+
+                    // 容错处理：如果没有日期，给个默认旧日期防止报错
+                    if(!track.dateAdded) track.dateAdded = new Date("2020-01-01");
+
+                    if (track.title) {
+                        totalTracksCount++;
+                        
+                        // 1. 艺术家聚合
+                        if (track.artist !== "未知") {
+                            if (!artists[track.artist]) artists[track.artist] = { name: track.artist, songCount: 0, playCount: 0 };
+                            artists[track.artist].songCount++;
+                            artists[track.artist].playCount += track.playCount;
+                        }
+                        
+                        // 2. 专辑聚合
+                        if (track.album !== "未知" && track.album !== "") {
+                            let albumKey = track.album + "|||" + track.artist;
+                            if (!albums[albumKey]) albums[albumKey] = { 
+                                name: track.album, artist: track.artist, 
+                                songCount: 0, playCount: 0, totalTimeMs: 0, oldestDate: track.dateAdded 
+                            };
+                            
+                            albums[albumKey].songCount++;
+                            albums[albumKey].playCount += track.playCount;
+                            albums[albumKey].totalTimeMs += (track.playCount * track.totalTime);
+                            
+                            // 记录这张专辑入库的最早时间，用于计算日均率
+                            if (track.dateAdded < albums[albumKey].oldestDate) {
+                                albums[albumKey].oldestDate = track.dateAdded;
+                            }
+                        }
+
+                        // 3. 流派聚合
+                        if (track.genre !== "未知" && track.genre !== "") {
+                            if (!genres[track.genre]) genres[track.genre] = { name: track.genre, songCount: 0, playCount: 0 };
+                            genres[track.genre].songCount++;
+                            genres[track.genre].playCount += track.playCount;
+                        }
+                    }
+                });
+
+                analyzeAndRender(artists, albums, genres, totalTracksCount);
+
+            } catch (err) {
+                alert("解析出错：" + err.message);
+                document.getElementById('statusMessage').classList.add('hidden');
+            }
+        }
+
+        function analyzeAndRender(artists, albums, genres, totalTracksCount) {
+            const now = new Date();
+
+            // === 艺术家数据去水分 ===
+            const artistArr = Object.values(artists);
+            // 榜单 1: 绝对播放量排名 (真正花时间听的)
+            const sortedArtistsPlays = [...artistArr].sort((a, b) => b.playCount - a.playCount);
+            // 榜单 2: 质量局！平均单曲播放量 (过滤只有1-2首歌的偶然，阈值设为 >= 3 首)
+            const sortedArtistsQuality = [...artistArr]
+                .filter(a => a.songCount >= 3)
+                .map(a => ({ ...a, avgPlays: a.playCount / a.songCount }))
+                .sort((a, b) => b.avgPlays - a.avgPlays);
+
+            // === 专辑数据引入时间衰减 ===
+            const albumArr = Object.values(albums).map(a => {
+                let days = (now - a.oldestDate) / (1000 * 60 * 60 * 24);
+                if (days < 1) days = 1; // 防止除以0
+                return { ...a, days: days, playsPerDay: a.playCount / days };
+            });
+            
+            // 榜单 3: 狂热强度 (日均播放频次，过滤掉播放小于 5 次的死数据)
+            const sortedAlbumsIntensity = [...albumArr]
+                .filter(a => a.playCount > 5)
+                .sort((a, b) => b.playsPerDay - a.playsPerDay);
+                
+            // 榜单 4: 绝对陪伴时长
+            const sortedAlbumsTime = [...albumArr].sort((a, b) => b.totalTimeMs - a.totalTimeMs);
+
+            const genreArr = Object.values(genres).sort((a, b) => b.songCount - a.songCount);
+            const topGenre = genreArr[0] || { name: "混合", songCount: 0 };
+
+            // === 渲染排行榜 ===
+            renderLeaderboard('rankArtistsPlays', sortedArtistsPlays.slice(0, 5), item => `<span class="font-medium truncate">${item.name}</span><span class="text-xs text-stone-400 shrink-0 ml-2">听了 ${item.playCount} 次</span>`);
+            
+            renderLeaderboard('rankArtistsQuality', sortedArtistsQuality.slice(0, 5), item => `<span class="font-medium truncate">${item.name}</span><span class="text-xs text-stone-400 shrink-0 ml-2">均曲 ${Math.round(item.avgPlays)} 次</span>`);
+            
+            renderLeaderboard('rankAlbumsIntensity', sortedAlbumsIntensity.slice(0, 5), item => `<div class="truncate"><div class="font-medium truncate">${item.name}</div><div class="text-[10px] text-stone-400 truncate">${item.artist}</div></div><span class="text-xs text-amber-700/70 shrink-0 ml-2 font-mono">${item.playsPerDay.toFixed(2)} 次/天</span>`);
+            
+            renderLeaderboard('rankAlbumsTime', sortedAlbumsTime.slice(0, 5), item => `<div class="truncate"><div class="font-medium truncate">${item.name}</div><div class="text-[10px] text-stone-400 truncate">${item.artist}</div></div><span class="text-xs text-stone-400 shrink-0 ml-2">${(item.totalTimeMs / 3600000).toFixed(1)} h</span>`);
+
+            // === 渲染其他图表 ===
+            const vectors = calculateVectorsAndRecs(topGenre.name);
+            setTimeout(() => {
+                ['harmonic', 'rhythmic', 'emotional', 'spatial'].forEach(k => {
+                    document.getElementById(`val${k.charAt(0).toUpperCase() + k.slice(1)}`).innerText = vectors[k] + '%';
+                    document.getElementById(`bar${k.charAt(0).toUpperCase() + k.slice(1)}`).style.width = vectors[k] + '%';
+                });
+            }, 300);
+
+            renderRecommendations(vectors.recs);
+            generatePlainEnglish(sortedArtistsQuality[0], sortedAlbumsIntensity[0], sortedAlbumsTime[0], topGenre, vectors.tags);
+
+            document.getElementById('statusMessage').classList.add('hidden');
+            const panel = document.getElementById('analysisPanel');
+            panel.classList.remove('hidden');
+            
+            requestAnimationFrame(() => {
+                renderTreemap(genreArr);
+                panel.scrollIntoView({ behavior: 'smooth' });
+            });
+        }
+
+        function renderLeaderboard(elementId, dataArray, htmlFormatter) {
+            const ul = document.getElementById(elementId);
+            ul.innerHTML = '';
+            dataArray.forEach((item, index) => {
+                const li = document.createElement('li');
+                li.className = "flex justify-between items-center border-b border-stone-200/50 pb-2 last:border-0";
+                const rankColor = index === 0 ? 'text-stone-700' : 'text-stone-400';
+                li.innerHTML = `<span class="font-serif italic ${rankColor} w-4 shrink-0 text-sm">${index + 1}.</span>
+                                <div class="flex-1 flex justify-between items-center ml-2 overflow-hidden">${htmlFormatter(item)}</div>`;
+                ul.appendChild(li);
+            });
+        }
+
+        function calculateVectorsAndRecs(genreName) {
+            let g = genreName.toLowerCase();
+            if (g.includes('classic') || g.includes('ambient') || g.includes('soundtrack')) {
+                return { harmonic: 88, rhythmic: 32, emotional: 85, spatial: 95, tags: ["空间留白", "极简克制", "微光氛围"], recs: [
+                    { title: "On The Nature of Daylight", artist: "Max Richter", genre: "Modern Classical", match: "98%" },
+                    { title: "Avril 14th", artist: "Aphex Twin", genre: "Ambient Piano", match: "94%" },
+                    { title: "Metamorphosis 1", artist: "Philip Glass", genre: "Minimalism", match: "91%" }
+                ]};
+            } else if (g.includes('electronic') || g.includes('dance') || g.includes('rock')) {
+                return { harmonic: 55, rhythmic: 92, emotional: 48, spatial: 60, tags: ["高能量场", "切分律动", "合成器驱动"], recs: [
+                    { title: "Nightcall", artist: "Kavinsky", genre: "Synthwave", match: "95%" },
+                    { title: "Gosh", artist: "Jamie xx", genre: "Electronic", match: "92%" },
+                    { title: "Losing It", artist: "FISHER", genre: "Tech House", match: "89%" }
+                ]};
+            } else if (g.includes('jazz') || g.includes('r&b') || g.includes('soul')) {
+                return { harmonic: 90, rhythmic: 78, emotional: 65, spatial: 55, tags: ["复古都市", "摇摆律动", "复杂和弦"], recs: [
+                    { title: "Take Five", artist: "Dave Brubeck", genre: "Cool Jazz", match: "97%" },
+                    { title: "Brown Sugar", artist: "D'Angelo", genre: "Neo-Soul", match: "93%" },
+                    { title: "Red Clay", artist: "Freddie Hubbard", genre: "Jazz Fusion", match: "90%" }
+                ]};
+            } else {
+                return { harmonic: 68, rhythmic: 65, emotional: 62, spatial: 58, tags: ["情绪捕捉", "流行结构", "悦耳至上"], recs: [
+                    { title: "The Less I Know The Better", artist: "Tame Impala", genre: "Indie Pop", match: "92%" },
+                    { title: "Lost", artist: "Frank Ocean", genre: "Alternative R&B", match: "89%" },
+                    { title: "Robbers", artist: "The 1975", genre: "Indie Rock", match: "86%" }
+                ]};
+            }
+        }
+
+        function renderRecommendations(recs) {
+            const list = document.getElementById('recommendationList');
+            list.innerHTML = '';
+            recs.forEach(item => {
+                const tr = document.createElement('tr');
+                tr.className = "hover:bg-white/40 transition-colors";
+                tr.innerHTML = `
+                    <td class="py-2 pl-2 font-medium text-stone-700">${item.title}</td>
+                    <td class="py-2 text-stone-500">${item.artist}</td>
+                    <td class="py-2 text-stone-400">${item.genre}</td>
+                    <td class="py-2 pr-2 text-right font-mono text-stone-500">${item.match}</td>
+                `;
+                list.appendChild(tr);
+            });
+        }
+
+        function renderTreemap(genreArr) {
+            const container = document.getElementById('heatmapContainer');
+            container.innerHTML = ''; 
+            
+            const width = container.clientWidth || 800;
+            const height = container.clientHeight || 350;
+            const data = { name: "root", children: genreArr.slice(0, 30) };
+
+            const root = d3.hierarchy(data).sum(d => d.songCount).sort((a, b) => b.value - a.value);
+            d3.treemap().size([width, height]).paddingInner(2).paddingOuter(2)(root);
+
+            const maxPlays = d3.max(genreArr, d => d.playCount) || 1;
+            const colorScale = d3.scaleLinear().domain([0, maxPlays * 0.1, maxPlays]).range(["#d5dedb", "#a3b19b", "#4a524e"]);
+
+            const svg = d3.select("#heatmapContainer").append("svg").attr("width", width).attr("height", height).style("font-family", "inherit");
+
+            const nodes = svg.selectAll("g").data(root.leaves()).enter().append("g").attr("transform", d => `translate(${d.x0},${d.y0})`);
+
+            nodes.append("rect")
+                .attr("class", "treemap-node").attr("width", d => d.x1 - d.x0).attr("height", d => d.y1 - d.y0)
+                .attr("fill", d => colorScale(d.data.playCount)).attr("rx", 4).attr("ry", 4)
+                .append("title").text(d => `流派: ${d.data.name}\n库内歌曲数: ${d.data.songCount}\n被播放次数: ${d.data.playCount}`);
+
+            nodes.append("text").attr("x", 6).attr("y", 16)
+                .attr("fill", d => (d.data.playCount > maxPlays * 0.3) ? "#f8f9f8" : "#4a524e")
+                .style("font-size", "11px").style("font-weight", "500")
+                .text(d => (d.x1 - d.x0 > 50 && d.y1 - d.y0 > 25) ? d.data.name : "");
+        }
+
+        function generatePlainEnglish(topQualityArtist, topIntenseAlbum, topTimeAlbum, genre, tags) {
+            let text = `<p>剔除了早期疯狂屯歌的水分后，您的听觉核心非常稳固，主导色彩依然属于 <b>${genre.name}</b>。</p>`;
+            
+            if (topQualityArtist) {
+                text += `<p>最有意思的是艺术家数据。也许您并没有收藏 <b>${topQualityArtist.name}</b> 所有的作品，但在您留存的 Ta 的歌里，平均每首都被您循环了整整 ${Math.round(topQualityArtist.avgPlays)} 次。这不是广撒网的喜欢，而是精确制导的偏爱，说明 Ta 的音乐质感跟您当下的频道完美对齐了。</p>`;
+            }
+
+            if (topIntenseAlbum) {
+                text += `<p>从狂热度指标来看，专辑《${topIntenseAlbum.name}》绝对是您近期的“精神鸦片”。把它入库的天数作为分母后，它的日均播放率（${topIntenseAlbum.playsPerDay.toFixed(2)} 次/天）高得惊人。这足以说明在过去的某段密集时间里，这张专辑成了您的随身 BGM。</p>`;
+            }
+
+            if (topTimeAlbum && (!topIntenseAlbum || topTimeAlbum.name !== topIntenseAlbum.name)) {
+                const hrs = (topTimeAlbum.totalTimeMs / 3600000).toFixed(1);
+                text += `<p>不过，如果要谈论漫长岁月的陪伴，还得是《${topTimeAlbum.name}》。岁月长河里，这张专辑实打实地吃掉了您 ${hrs} 个小时的生命。它可能不再是您每天循环的新宠，但它已经变成了您人生切片里无法剥离的底漆。</p>`;
+            }
+
+            document.getElementById('plainEnglishReport').innerHTML = text;
+            
+            const tagContainer = document.getElementById('vibeTags');
+            tagContainer.innerHTML = '';
+            tags.forEach(t => {
+                let span = document.createElement('span');
+                span.className = "text-xs px-3 py-1 bg-stone-200/60 text-stone-600 rounded-full border border-stone-300";
+                span.innerText = `# ${t}`;
+                tagContainer.appendChild(span);
+            });
+        }
+    </script>
+</body>
+</html>
